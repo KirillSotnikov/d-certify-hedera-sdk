@@ -1,0 +1,168 @@
+variables:
+  DOCKER_TLS_CERTDIR: "/certs" # https://docs.gitlab.com/ee/ci/docker/using_docker_build.html
+  DOCKER_IMAGE: $CI_REGISTRY_IMAGE:$CI_COMMIT_REF_SLUG-$CI_COMMIT_SHORT_SHA
+  DOCKER_IMAGE_DEV: ${DOCKER_IMAGE}-dev
+  PNPM_VERSION: 8.6.10
+
+image: registry.gitlab.com/guardian-docker/registry/node:20.4-bookworm-slim
+
+stages:
+  - lint
+  - test
+  - build
+  - deploy
+
+dependencies:
+  stage: .pre
+  cache:
+    key:
+      files:
+        - pnpm-lock.yaml
+    paths:
+      - .pnpm-store
+  variables:
+    GUARDIAN_NPM_TOKEN: $CI_JOB_TOKEN
+  before_script:
+    - npm i -g --save-exact pnpm@$PNPM_VERSION; pnpm -v; node -v
+    - pnpm config set store-dir .pnpm-store
+  script:
+    - pnpm install
+    - cd blockchain
+    - pnpm install
+    - cd ..
+  tags:
+    - guardian-docker
+  artifacts:
+    paths:
+      - node_modules/
+      - .env.test
+      - blockchain/node_modules/
+
+lint:
+  stage: lint
+  needs:
+    - job: dependencies
+      artifacts: true
+  variables:
+    NODE_ENV: test
+  before_script:
+    - npm i -g --save-exact pnpm@$PNPM_VERSION; pnpm -v; node -v
+  script:
+    - pnpm lint
+  tags:
+    - guardian-docker
+
+spec-tests:
+  stage: test
+  needs:
+    - job: lint
+    - job: dependencies
+      artifacts: true
+  variables:
+    NODE_ENV: test
+  before_script:
+    - npm i -g --save-exact pnpm@$PNPM_VERSION; pnpm -v; node -v
+#    - cp $ENV_TEST_SPEC -T .env.test
+  script:
+    - pnpm test:spec
+  tags:
+    - guardian-docker
+
+e2e-test:
+  stage: test
+  needs:
+    - job: spec-tests
+  variables:
+    GUARDIAN_NPM_TOKEN: $CI_JOB_TOKEN
+  before_script:
+    - chmod +x ./run-e2e
+    - docker login -u gitlab-ci-token -p $CI_JOB_TOKEN $CI_REGISTRY
+    - ./run-e2e --profile all build --build-arg GUARDIAN_NPM_TOKEN=${GUARDIAN_NPM_TOKEN}
+    - ./run-e2e --profile all up -d
+  script:
+    - ./run-e2e --profile all exec test npm run test:e2e
+  after_script:
+    - ./run-e2e --profile all down
+  tags:
+    - policy-vault
+
+#include:
+#  - project: guardian-network/policy-vault/policy-vault-devops
+#    file: /pipelines/build-docker-image.yaml
+#  - project: guardian-network/policy-vault/policy-vault-devops
+#    file: /pipelines/trigger-deployment.yaml
+
+
+build-dev:
+  image: registry.gitlab.com/guardian-docker/registry/docker:20.10.16
+  stage: build
+  services:
+    - docker:20.10.16-dind
+  when: on_success
+  script:
+    - cp $ENV_POT -T .env
+    - docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
+    - docker build -t $DOCKER_IMAGE_DEV --build-arg GUARDIAN_NPM_TOKEN=${CI_JOB_TOKEN}  .
+    - docker push $DOCKER_IMAGE_DEV
+  tags:
+    - guardian-docker
+  only:
+    refs:
+      - master
+
+deploy-dev:
+  stage: deploy
+  when: manual
+  image: alpine:3.15
+  variables:
+    DOMAIN: $WEB_POT_DEV_DOMAIN
+    USER: $POLEMOS_POT_DEV_DEPLOY_USER
+    HOST: $POLEMOS_POT_DEV_DEPLOY_HOST
+    DEPLOY_PATH: $PROXY_DEV_DEPLOY_PATH/main
+    SSH_KEY: $POLEMOS_POT_DEV_DEPLOY_SSH_KEY
+
+#    DOMAIN: $WEB_POT_DEV_DOMAIN
+#    USER: $POT_DEV_DEPLOY_USER
+#    HOST: $POT_DEV_DEPLOY_HOST
+#    DEPLOY_PATH: $POT_DEV_DEPLOY_PATH/main
+#    SSH_KEY: $POT_DEV_DEPLOY_SSH_KEY
+  before_script:
+    - apk add openssh-client
+    - eval $(ssh-agent -s)
+    - echo $SSH_KEY
+    - echo "$SSH_KEY" | ssh-add -
+    - mkdir -p ~/.ssh
+    - chmod 700 ~/.ssh
+    - - '[[ -f /.dockerenv ]] && echo -e "Host *\n\tStrictHostKeyChecking no\n\n" > ~/.ssh/config'
+  script:
+    - 'echo deploy path: $DEPLOY_PATH'
+    - echo "POT_DOMAIN=$DOMAIN" > compose.env
+    - echo "IMAGE=$DOCKER_IMAGE_DEV" >> compose.env
+    - cp $ENV_POT -T config.env
+    - echo "HTTP_API_BASIC_AUTH=$DEV_HTTP_API_BASIC_AUTH" >> compose.env
+    - ssh $USER@$HOST "mkdir -p $DEPLOY_PATH"
+    - scp compose.env $USER@$HOST:$DEPLOY_PATH/.env
+    - scp config.env $USER@$HOST:$DEPLOY_PATH/config.env
+    - scp ./docker/docker-compose.yaml $USER@$HOST:$DEPLOY_PATH
+    - |
+      ssh $USER@$HOST /bin/sh -s << EOT
+      docker login -u $CI_REGISTRY_USER -p $CI_JOB_TOKEN $CI_REGISTRY
+      cd $DEPLOY_PATH
+      docker compose up -d
+      EOT
+  tags:
+    - guardian-docker
+  only:
+    refs:
+      - master
+
+include:
+  - project: guardian-network/policy-vault/policy-vault-devops
+    file: /pipelines/build-docker-image.yaml
+  - project: guardian-network/policy-vault/policy-vault-devops
+    file: /pipelines/trigger-deployment.yaml
+  - project: guardian-network/polemos-infra
+    file: /pipelines/build-docker-image.yaml
+  - project: guardian-network/polemos-infra
+    file: /pipelines/trigger-deployment.yaml
+
