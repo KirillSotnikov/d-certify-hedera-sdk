@@ -36,6 +36,7 @@ export class IssuerController {
     files: { file: [MemoryStorageFile] },
     @Body()
     body: {
+      id?: string;
       title: string;
       customerName: string;
       customerEmail: string;
@@ -46,6 +47,7 @@ export class IssuerController {
       type: memoryFile.mimetype,
     });
     const { id } = await this.service.issueDocument({
+      id: body.id,
       issuerId: authData.id,
       customer: {
         name: body.customerName,

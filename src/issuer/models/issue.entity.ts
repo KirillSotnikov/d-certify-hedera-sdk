@@ -40,6 +40,7 @@ export class Issue {
   readonly createdAt = new Date();
 
   constructor(params: ICreateParams) {
+    if (params.id) this.id = params.id;
     this.title = params.title;
     this.tokenMetadata = params.tokenMetadata;
     this.customer = Reference.createFromPK(Customer, params.customerId);
@@ -69,6 +70,7 @@ export class Issue {
 }
 
 interface ICreateParams {
+  id?: string;
   title: string;
   tokenMetadata: IIssueMetadata;
   customerId: string;

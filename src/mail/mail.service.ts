@@ -26,6 +26,7 @@ export class MailService {
     issuerName: string;
     email: string;
     link: string;
+    file?: { name: string; url: string };
   }) {
     await this.mailerService.sendMail({
       to: payload.email,
@@ -35,6 +36,9 @@ export class MailService {
         issuerName: payload.issuerName,
         link: payload.link,
       },
+      attachments: payload.file
+        ? [{ filename: payload.file.name, path: payload.file.url }]
+        : undefined,
     });
   }
 }

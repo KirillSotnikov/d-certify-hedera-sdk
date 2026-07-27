@@ -152,6 +152,13 @@ export class IssuerService {
       throw new ForbiddenException('Document already exist');
     }
 
+    if (payload.id) {
+      const existIssueById = await this.em.findOne(Issue, payload.id);
+      if (existIssueById) {
+        throw new ForbiddenException('Document with provided ID already exist');
+      }
+    }
+
     const { customer, account } = await this.prepareCustomer(payload.customer);
 
     const { cid: documentCid } = await this.ipfsService.uploadFile(
@@ -194,6 +201,7 @@ export class IssuerService {
     });
 
     const issue = new Issue({
+      id: payload.id,
       title: payload.title,
       tokenMetadata: {
         tokenId: this.issuerConfig[ISSUER_NFT_TOKEN_ID],
@@ -215,13 +223,48 @@ export class IssuerService {
     };
     this.eventEmitter.emit(event.type, event.payload);
 
-    this.mailService.sendCustomerDocumentIssued({
-      issuerName: issuer.name,
-      email: customer.email,
-      link: this.issuerConfig[ISSUER_CUSTOMER_URL],
-    });
+    setTimeout(() => {
+      const extension = this.getFileExtension(payload.file.type);
+      this.mailService
+        .sendCustomerDocumentIssued({
+          issuerName: issuer.name,
+          email: customer.email,
+          link: this.issuerConfig[ISSUER_CUSTOMER_URL],
+          file: extension
+            ? { name: `${payload.title}${extension}`, url: documentUrl }
+            : undefined,
+        })
+        .then(() => {
+          console.log('Email sent');
+        })
+        .catch((err) => {
+          console.error('Failed to send customer email', err);
+        });
+    }, 60_000);
 
     return issue;
+  }
+
+  private getFileExtension(fileType: string): string {
+    const mimeTypeToExtension: Record<string, string> = {
+      'application/pdf': '.pdf',
+      'image/jpeg': '.jpg',
+      'image/png': '.png',
+      'image/webp': '.webp',
+      'application/msword': '.doc',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
+        '.docx',
+      'application/vnd.ms-excel': '.xls',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':
+        '.xlsx',
+      'application/vnd.ms-powerpoint': '.ppt',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation':
+        '.pptx',
+      'text/plain': '.txt',
+      'text/csv': '.csv',
+    };
+
+    return mimeTypeToExtension[fileType] ?? '';
   }
 
   async sendIssueCreatedAuditMessage(issueId: string) {
@@ -314,6 +357,7 @@ export class IssuerService {
 }
 
 interface IIssueDocumentPayload {
+  id?: string;
   file: File;
   issuerId: string;
   title: string;
