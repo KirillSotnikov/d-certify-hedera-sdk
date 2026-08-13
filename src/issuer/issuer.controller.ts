@@ -40,22 +40,28 @@ export class IssuerController {
       title: string;
       customerName: string;
       customerEmail: string;
+      sendEmail: string;
     }
   ) {
     const memoryFile = files.file[0];
     const file = new File([memoryFile.buffer], memoryFile.fieldname, {
       type: memoryFile.mimetype,
     });
-    const { id } = await this.service.issueDocument({
-      id: body.id,
-      issuerId: authData.id,
-      customer: {
-        name: body.customerName,
-        email: body.customerEmail,
+    const { id } = await this.service.issueDocument(
+      {
+        id: body.id,
+        issuerId: authData.id,
+        customer: {
+          name: body.customerName,
+          email: body.customerEmail,
+        },
+        title: body.title,
+        file,
       },
-      title: body.title,
-      file,
-    });
+      {
+        sendEmail: body.sendEmail === 'true',
+      }
+    );
     const issue = await this.service.findIssueById(id);
     if (!issue) throw new InternalServerErrorException();
     return IssueRo.fromEntity(issue);

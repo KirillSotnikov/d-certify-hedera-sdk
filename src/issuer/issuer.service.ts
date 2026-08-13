@@ -20,6 +20,7 @@ import {
   ISSUER_NFT_TOKEN_ID,
   ISSUER_TOPIC_ID,
   IssuerConfig,
+  PUBLIC_IPFS_URL_TEMPLATE,
 } from './issuer.config';
 import { Account } from './models/account.entity';
 import { Issue } from './models/issue.entity';
@@ -42,14 +43,35 @@ export class IssuerService {
     });
   }
 
+  private extractIpfsCid = (value: string): string | null => {
+    const patterns = [
+      /\/ipfs\/([^/?#]+)/i,
+      /^ipfs:\/\/([^/?#]+)/i,
+      /^https?:\/\/([^./]+)\.ipfs\./i,
+    ];
+
+    for (const pattern of patterns) {
+      const match = value.match(pattern);
+
+      if (match?.[1]) {
+        return match[1];
+      }
+    }
+
+    return null;
+  };
+
   private async retrieveNftInfo(issue: Issue) {
     const nft = await this.hederaClient.getNftInfo(
       issue.tokenMetadata.tokenId,
       issue.tokenMetadata.serial
     );
-    const metadata: IssueMetadata = await fetch(nft.metadata).then((res) =>
-      res.json()
-    );
+    const cid = this.extractIpfsCid(nft.metadata);
+    const url = cid
+      ? this.issuerConfig[PUBLIC_IPFS_URL_TEMPLATE].replace('{file_id}', cid)
+      : nft.metadata;
+    console.log('retrieveNftInfo.url', url);
+    const metadata: IssueMetadata = await fetch(url).then((res) => res.json());
     return {
       ...nft,
       ...metadata,
@@ -134,7 +156,10 @@ export class IssuerService {
     return issue;
   }
 
-  async issueDocument(payload: IIssueDocumentPayload) {
+  async issueDocument(
+    payload: IIssueDocumentPayload,
+    options: { sendEmail: boolean }
+  ) {
     const issueDate = new Date();
     const issuer = await this.userService.findIssuerById(payload.issuerId);
     if (!issuer) {
@@ -223,24 +248,34 @@ export class IssuerService {
     };
     this.eventEmitter.emit(event.type, event.payload);
 
-    setTimeout(() => {
-      const extension = this.getFileExtension(payload.file.type);
-      this.mailService
-        .sendCustomerDocumentIssued({
-          issuerName: issuer.name,
-          email: customer.email,
-          link: this.issuerConfig[ISSUER_CUSTOMER_URL],
-          file: extension
-            ? { name: `${payload.title}${extension}`, url: documentUrl }
-            : undefined,
-        })
-        .then(() => {
-          console.log('Email sent');
-        })
-        .catch((err) => {
-          console.error('Failed to send customer email', err);
-        });
-    }, 60_000);
+    if (options.sendEmail) {
+      const emailFileUrl = this.issuerConfig[PUBLIC_IPFS_URL_TEMPLATE].replace(
+        '{file_id}',
+        documentCid
+      );
+      console.log('emailFileUrl', emailFileUrl);
+      setTimeout(() => {
+        const extension = this.getFileExtension(payload.file.type);
+        this.mailService
+          .sendCustomerDocumentIssued({
+            issuerName: issuer.name,
+            email: customer.email,
+            link: this.issuerConfig[ISSUER_CUSTOMER_URL],
+            file: extension
+              ? { name: `${payload.title}${extension}`, url: emailFileUrl }
+              : undefined,
+          })
+          .then(() => {
+            console.log('Email sent', customer.email);
+          })
+          .catch((err) => {
+            console.error(
+              `Failed to send customer email ${customer.email}`,
+              err
+            );
+          });
+      }, 60_000);
+    }
 
     return issue;
   }
